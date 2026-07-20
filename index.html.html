@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Quick Capture</title>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600&family=Jost:wght@400;500&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: 'Jost', sans-serif;
+    background: #FCEFE8;
+    color: #5C5245;
+    min-height: 100vh;
+    display: flex;
+    justify-content: center;
+    padding: 24px 12px 60px;
+  }
+  .app { width: 100%; max-width: 480px; }
+  h1 {
+    font-family: 'Cormorant Garamond', serif;
+    font-weight: 600;
+    font-size: 26px;
+    color: #847463;
+    text-align: center;
+    margin-bottom: 20px;
+  }
+  .capture-row { display: flex; gap: 8px; margin-bottom: 24px; }
+  #capture-input {
+    flex: 1;
+    border: none;
+    border-radius: 10px;
+    padding: 14px;
+    font-family: 'Jost', sans-serif;
+    font-size: 16px;
+    background: #fff;
+    color: #5C5245;
+  }
+  #capture-input:focus { outline: 2px solid #A2A472; }
+  #add-btn {
+    background: #A2A472;
+    color: #fff;
+    border: none;
+    border-radius: 10px;
+    padding: 0 20px;
+    font-family: 'Jost', sans-serif;
+    font-size: 16px;
+    cursor: pointer;
+  }
+  #add-btn:active { opacity: 0.85; }
+  .tabs { display: flex; gap: 20px; margin-bottom: 16px; padding: 0 2px; }
+  .tab {
+    font-size: 15px;
+    color: #B7A99C;
+    padding-bottom: 8px;
+    cursor: pointer;
+    border-bottom: 2px solid transparent;
+    background: none;
+    border-left: none; border-right: none; border-top: none;
+    font-family: 'Jost', sans-serif;
+  }
+  .tab.active { color: #847463; font-weight: 500; border-bottom-color: #A2A472; }
+  .list { display: flex; flex-direction: column; gap: 8px; }
+  .item {
+    background: #fff;
+    border-radius: 12px;
+    padding: 14px;
+  }
+  .item-row { display: flex; align-items: center; gap: 12px; }
+  .check {
+    width: 20px; height: 20px; border-radius: 50%;
+    border: 1.5px solid #C7BDA8;
+    flex-shrink: 0; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+    background: #fff;
+  }
+  .check.done { background: #B7D3A8; border-color: #B7D3A8; color: #fff; font-size: 11px; }
+  .item-text { flex: 1; font-size: 15px; color: #5C5245; cursor: default; }
+  .item-text.done { color: #A79A8C; text-decoration: line-through; }
+  .due-badge { font-size: 12px; color: #A2A472; }
+  .clarify-row {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding-left: 32px; margin-top: 10px;
+  }
+  .clarify-row span, .clarify-row button {
+    font-size: 12px; color: #A2A472; background: none; border: none;
+    cursor: pointer; font-family: 'Jost', sans-serif; padding: 0;
+  }
+  .clarify-row .skip { color: #C7BDA8; }
+  .date-picker { font-size: 12px; border: 1px solid #EBDACE; border-radius: 6px; padding: 3px 6px; font-family: 'Jost', sans-serif; }
+  .empty {
+    text-align: center; color: #C7BDA8; font-size: 14px; padding: 40px 0;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <h1>Quick Capture</h1>
+  <div class="capture-row">
+    <input id="capture-input" placeholder="Jot something down..." autocomplete="off">
+    <button id="add-btn">Add</button>
+  </div>
+  <div class="tabs">
+    <button class="tab active" data-bucket="today">Today</button>
+    <button class="tab" data-bucket="soon">Soon</button>
+    <button class="tab" data-bucket="someday">Someday</button>
+  </div>
+  <div class="list" id="list"></div>
+</div>
+
+<script>
+// ---- Supabase config (reused from recipe book project) ----
+const SUPABASE_URL = "https://ylkefjpebmkucariiadg.supabase.co";
+const SUPABASE_ANON_KEY = "PASTE_YOUR_ANON_KEY_HERE";
+const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+let currentBucket = "today";
+let items = [];
+
+function titleCase(str) {
+  return str.replace(/\w\S*/g, w => w.charAt(0).toUpperCase() + w.slice(1));
+}
+
+async function loadItems() {
+  // cleanup: delete done items in someday older than 7 days
+  const cutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+  await sb.from('tasks').delete()
+    .eq('bucket', 'someday').eq('done', true).lt('completed_at', cutoff);
+
+  const { data, error } = await sb.from('tasks').select('*').order('created_at', { ascending: true });
+  if (error) { console.error(error); return; }
+  items = data || [];
+  render();
+}
+
+async function addItem() {
+  const input = document.getElementById('capture-input');
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = "";
+  const { error } = await sb.from('tasks').insert({
+    id: crypto.randomUUID(),
+    text: titleCase(text),
+    bucket: 'someday',
+    triaged: false,
+    done: false
+  });
+  if (error) console.error(error);
+  loadItems();
+}
+
+async function setBucket(id, bucket) {
+  await sb.from('tasks').update({ bucket, triaged: true }).eq('id', id);
+  loadItems();
+}
+
+async function dismissTriage(id) {
+  await sb.from('tasks').update({ triaged: true }).eq('id', id);
+  loadItems();
+}
+
+async function setDueDate(id, date) {
+  await sb.from('tasks').update({ due_date: date || null }).eq('id', id);
+  loadItems();
+}
+
+async function toggleDone(item) {
+  const done = !item.done;
+  await sb.from('tasks').update({
+    done,
+    completed_at: done ? new Date().toISOString() : null
+  }).eq('id', item.id);
+  loadItems();
+}
+
+function render() {
+  document.querySelectorAll('.tab').forEach(t => {
+    t.classList.toggle('active', t.dataset.bucket === currentBucket);
+  });
+
+  const list = document.getElementById('list');
+  let filtered = items.filter(i => i.bucket === currentBucket);
+  filtered.sort((a, b) => {
+    if (a.done !== b.done) return a.done ? 1 : -1;
+    if (a.due_date && b.due_date) return a.due_date.localeCompare(b.due_date);
+    if (a.due_date) return -1;
+    if (b.due_date) return 1;
+    return a.created_at.localeCompare(b.created_at);
+  });
+
+  if (filtered.length === 0) {
+    list.innerHTML = '<div class="empty">Nothing here yet.</div>';
+    return;
+  }
+
+  list.innerHTML = filtered.map(item => {
+    const showClarify = !item.triaged && item.bucket === 'someday';
+    const dueBadge = item.due_date
+      ? `<div class="due-badge">${new Date(item.due_date + 'T00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</div>`
+      : '';
+    return `
+      <div class="item">
+        <div class="item-row">
+          <div class="check ${item.done ? 'done' : ''}" onclick="toggleDone(${JSON.stringify(item).replace(/"/g, '&quot;')})">${item.done ? '✓' : ''}</div>
+          <div class="item-text ${item.done ? 'done' : ''}">${item.text}</div>
+          ${dueBadge}
+        </div>
+        ${showClarify ? `
+        <div class="clarify-row">
+          <span>When's this by?</span>
+          <button onclick="setBucket('${item.id}','today')">Today</button>
+          <button onclick="setBucket('${item.id}','soon')">Soon</button>
+          <input type="date" class="date-picker" onchange="setDueDate('${item.id}', this.value)">
+          <button class="skip" onclick="dismissTriage('${item.id}')">Skip</button>
+        </div>` : ''}
+      </div>
+    `;
+  }).join('');
+}
+
+document.getElementById('add-btn').addEventListener('click', addItem);
+document.getElementById('capture-input').addEventListener('keydown', e => {
+  if (e.key === 'Enter') addItem();
+});
+document.querySelectorAll('.tab').forEach(t => {
+  t.addEventListener('click', () => { currentBucket = t.dataset.bucket; render(); });
+});
+
+loadItems();
+</script>
+</body>
+</html>
